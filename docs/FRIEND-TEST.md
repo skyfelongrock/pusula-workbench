@@ -1,6 +1,6 @@
 # Arkadaş testi
 
-Depoyu Python 3.11 veya üstü ve Git bulunan bir POSIX ortamında klonla. Tam demo Linux’ta doğrulandı. macOS doğrulaması bekliyor. Dört birim testini içeren tam demo Windows’ta desteklenmiyor. Kaynak dosyaları indirildikten sonra ilk üç adım çevrimdışıdır ve `pip` kurulumu gerektirmez.
+Depoyu Python 3.11 veya üstü ve Git bulunan bir POSIX ortamında klonla. Tam demo Linux’ta doğrulandı. macOS doğrulaması bekliyor. Dört birim testini içeren tam demo Windows’ta desteklenmiyor. Kaynak dosyaları indirildikten sonra ilk dört adım çevrimdışıdır ve `pip` kurulumu gerektirmez.
 
 ```bash
 git clone https://github.com/skyfelongrock/pusula-workbench.git
@@ -59,7 +59,29 @@ python3 -m pusula trends --workspace .pusula-demo --mode demo --window 30
 
 - [ ] Her iki komut `insufficient_history` gösteriyor. Demodaki uydurma yorumlar trend hesabına girecek günlük sayısal ölçümler içermiyor.
 
-## 4. İsteğe bağlı macOS ve Claude uyumluluk kontrolü
+## 4. Sentetik araştırmadan Xcode projesi oluştur
+
+Aşağıdaki deneme için yeni bir üst dizin aç. Araştırma kayıtları ve üretilen uygulama iki ayrı dizine yazılır.
+
+```bash
+DENEME=$(mktemp -d)
+ALAN="$DENEME/durum"
+PROJE="$DENEME/ShiftPresets"
+
+python3 -m pusula demo-app --workspace "$ALAN" --output "$PROJE" --json
+python3 -m pusula check-app --workspace "$ALAN" --project "$PROJE" --json
+git -C "$PROJE" status --short
+```
+
+- [ ] Demo, kurgusal vardiya zamanlayıcısı örneği için `configuration_required` döndürüyor. Simülatör hedefleri boş.
+- [ ] `ShiftPresets.xcodeproj`, `Pusula.json`, `CLAUDE.md` ve `Acceptance.xctestplan` oluştu. Git durum çıktısı boş.
+- [ ] `Sources/AppCore.swift` adlandırılmış zamanlayıcı gruplarını kaydediyor ve yeni vardiya başlangıcına uyguluyor. `Tests/ProductAcceptanceTests.swift` içindeki testlerden biri başlangıcı gece yarısından sonraya taşıyor.
+- [ ] `check-app` yapısal denetimleri tamamlıyor ve `execution_verified` değeri `false`. Bu demoda Xcode çalıştırılmadı.
+- [ ] Aynı `demo-app` komutunu aynı temiz proje yoluyla yeniden çalıştırınca başlangıç commit’i korunuyor. İki çalıştırmadan sonra `git -C "$PROJE" log -1 --oneline` çıktıları aynı.
+
+Bir öneriyi elle seçip planlama ve eleştiriyi ayrı ayrı görmek için [uygulama iş akışına](APP-WORKFLOW.md) geç. Mac’te kurulu iki simülatörle kayıt ve doğrulama adımları da orada.
+
+## 5. İsteğe bağlı macOS ve Claude uyumluluk kontrolü
 
 ```bash
 python3 -m pusula doctor --require-claude --json

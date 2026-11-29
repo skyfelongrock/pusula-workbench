@@ -5,7 +5,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import __version__
+from . import CHECKPOINT_VERSION
 from .catalog import save_dataset
 from .development import (DEVELOPMENT_SCHEMA, development_prompt, load_project,
                           prepare_candidate, protected_baseline_errors, validate_development_output)
@@ -25,6 +25,9 @@ DEFAULT_OPTIONS = {"executable": "claude", "model": "sonnet", "timeout_seconds":
 
 def task_summary(store, task):
     current = task["status"] == "accepted" and task["artifact_valid"]
+    if current and task["kind"] in {"product_plan", "product_review"}:
+        from .product import app_plan_task_current
+        current = app_plan_task_current(store, task)
     if current and task["kind"] == "development":
         try:
             output = store.output(task["id"])
@@ -44,6 +47,8 @@ def task_summary(store, task):
 def _save_checkpoint(store, workflow):
     write_json(store.workspace / "workflows" / (workflow["id"] + ".json"), workflow)
     write_json(store.workspace / "latest-run.json", {"workflow_id": workflow["id"]})
+    if workflow["kind"] == "research":
+        write_json(store.workspace / "latest-research.json", {"workflow_id": workflow["id"]})
 
 
 def _check_task(task, kind, inputs, mode, policy):
@@ -61,14 +66,17 @@ def load_workflow(store, workflow_id):
     if not isinstance(workflow, dict) or workflow.get("id") != workflow_id:
         raise ValueError("Workflow checkpoint ID differs from its filename")
     spec = {k: v for k, v in workflow.items() if k not in ("id", "task_id")}
-    if digest(spec)[:24] != workflow_id or workflow.get("engine_version") != __version__:
+    if digest(spec)[:24] != workflow_id or workflow.get("engine_version") != CHECKPOINT_VERSION:
         raise ValueError("Workflow checkpoint content or engine version differs from its ID")
-    if workflow.get("kind") == "development" or "task_id" in workflow:
+    first_kinds = {"research": "analysis", "development": "development", "app_plan": "product_plan"}
+    if workflow.get("kind") not in first_kinds:
+        raise ValueError("Unknown workflow kind")
+    if workflow["kind"] in {"development", "app_plan"} or "task_id" in workflow:
         task_id = workflow.get("task_id")
         if not isinstance(task_id, str) or not re.fullmatch(r"[0-9a-f]{32}", task_id):
             raise ValueError("Missing or invalid checkpoint task ID. Start the workflow again.")
         task = store.task(task_id)
-        first_kind = "development" if workflow["kind"] == "development" else "analysis"
+        first_kind = first_kinds[workflow["kind"]]
         if task["kind"] != first_kind or task["input"].get("workflow_id") != workflow_id:
             raise ValueError("Checkpoint task belongs to another workflow")
     return workflow
@@ -151,7 +159,7 @@ def run_research(store, dataset, *, engine="claude", options=None, allow_synthet
     if type(max_batches) is not int or not 1 <= max_batches <= 100 or len(batches) > max_batches:
         raise ValueError(f"Dataset requires {len(batches)} batches; max_batches={max_batches}. Reduce input or explicitly raise the limit.")
     data_path = save_dataset(store.workspace, dataset)
-    spec = {"kind": "research", "engine_version": __version__, "engine": engine, "options": options,
+    spec = {"kind": "research", "engine_version": CHECKPOINT_VERSION, "engine": engine, "options": options,
             "dataset_path": str(data_path.relative_to(store.workspace)), "dataset_hash": file_digest(data_path),
             "allow_synthetic": allow_synthetic, "max_batches": max_batches}
     if fresh:
@@ -164,7 +172,7 @@ def run_research(store, dataset, *, engine="claude", options=None, allow_synthet
     analyses, reviews, summaries = [], [], []
     for index, batch in enumerate(batches):
         inputs = {"workflow_id": workflow["id"], "batch_index": index, "dataset": batch,
-                  "options": options, "engine_version": __version__}
+                  "options": options, "engine_version": CHECKPOINT_VERSION}
 
         if index == 0:
             policy = make_policy("analysis")
@@ -243,7 +251,7 @@ def run_verification(store, manifest):
     bindings = _bindings(manifest)
     inputs = {"project_id": manifest["id"], "candidate": str(candidate), "bindings": bindings,
               "fingerprint": candidate_fingerprint(candidate), "verification_id": uuid.uuid4().hex,
-              "engine_version": __version__}
+              "engine_version": CHECKPOINT_VERSION}
     task = store.ensure_task("development", inputs, make_policy("development", max_attempts=1), "verification")
     attempt = store.claim(task["id"])
     output_dir = store.workspace / attempt["log_dir"] / "verification"
@@ -276,7 +284,7 @@ def run_verification(store, manifest):
 def _development_inputs(workflow, manifest, candidate, options):
     return {"workflow_id": workflow["id"], "project_id": manifest["id"], "candidate": str(candidate),
             "manifest_hash": manifest["manifest_hash"], "bindings": _bindings(manifest), "options": options,
-            "initial_fingerprint": workflow["initial_fingerprint"], "engine_version": __version__}
+            "initial_fingerprint": workflow["initial_fingerprint"], "engine_version": CHECKPOINT_VERSION}
 
 
 def run_build(store, manifest, *, options=None, fresh=False, existing_workflow=None):
@@ -289,7 +297,7 @@ def run_build(store, manifest, *, options=None, fresh=False, existing_workflow=N
     else:
         fingerprint = candidate_fingerprint(candidate)
     specification = {"kind": "development", "project_id": manifest["id"], "options": options,
-                     "engine_version": __version__, "initial_fingerprint": fingerprint}
+                     "engine_version": CHECKPOINT_VERSION, "initial_fingerprint": fingerprint}
     if existing_workflow is not None:
         _check_spec(specification, workflow)
     else:
@@ -326,6 +334,9 @@ def run_build(store, manifest, *, options=None, fresh=False, existing_workflow=N
 
 def owning_workflow(store, task):
     workflow = load_workflow(store, task["input"].get("workflow_id"))
+    if workflow["kind"] == "app_plan":
+        from .product import owning_app_plan
+        return owning_app_plan(store, task)
     if workflow["kind"] == "development":
         if workflow.get("task_id") != task["id"]:
             raise ValueError("Selected task does not own this development checkpoint")
@@ -339,7 +350,7 @@ def owning_workflow(store, task):
         if type(batch_index) is not int or not 0 <= batch_index < len(batches):
             raise ValueError("Invalid research batch for retry")
         inputs = {"workflow_id": workflow["id"], "batch_index": batch_index, "dataset": batches[batch_index],
-                  "options": workflow["options"], "engine_version": __version__}
+                  "options": workflow["options"], "engine_version": CHECKPOINT_VERSION}
         if task["kind"] == "review":
             analysis = store.find_task("analysis", inputs, make_policy("analysis"), workflow["engine"])
             inputs.update(analysis=store.output(analysis["id"]), analysis_output_hash=analysis["output_hash"])
@@ -360,6 +371,9 @@ def _workflow_dataset(store, workflow):
 
 def resume_workflow(store, workflow_id=None):
     workflow = load_last_workflow(store) if workflow_id is None else load_workflow(store, workflow_id)
+    if workflow["kind"] == "app_plan":
+        from .product import resume_app_plan
+        return resume_app_plan(store, workflow)
     if workflow["kind"] == "research":
         return run_research(store, _workflow_dataset(store, workflow), engine=workflow["engine"], options=workflow["options"],
                             allow_synthetic=workflow["allow_synthetic"], max_batches=workflow["max_batches"],

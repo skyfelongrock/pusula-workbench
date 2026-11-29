@@ -1,8 +1,35 @@
-# Doğrulama kaydı — v0.1.0
+# Doğrulama kaydı — v0.2.0
 
 Bu kayıt modelin kendi başarı beyanından ayrı olarak yürütülen kontrolleri açıklar. Komutları tam kaynak deposunda tekrar çalıştırabilirsiniz.
 
-## Çalıştırılan ortam ve kapsam
+## v0.2 yerel doğrulama — 30 Kasım 2026
+
+- Linux x86_64, Python 3.12.14, Git 2.56.1.
+- `python3 -m unittest discover -v`: **204 test, 0 başarısızlık, 0 hata**, 27,978 saniye.
+- Yeni `demo-app`: sentetik araştırma analizi, araştırma eleştirisi, ürün planı ve ürün eleştirisi kabul edildi. Her görev tek denemede tamamlandı. **14 dosyalı** bağımsız bir Git projesi oluşturuldu; Xcode projesi, Swift kodu, dört ürün XCTest'i, iki yerleşim testi ve sözleşme dosyaları mevcut.
+- `check-app`: üretilmiş proje için `structure_valid: true`, `configuration_required`, `execution_verified: false`. Xcode veya Swift çalıştırılmadı.
+- Gerçek CLI çağrılarıyla planı durdurma/sürdürme, öneri seçme, proje oluşturma, simülatör matrisini kaydetme ve talimat değişikliğinde engelleme doğrulandı.
+- Yerel bağımsız OpenStep ayrıştırıcısı, dört farklı uygulama adı için üretilen 48 nesneli PBX belgesini okudu; XML'e çevrilen sonuç Python `plistlib` üzerinden aynı nesne grafiğini verdi. Bu, biçim kontrolüdür; derleme kanıtı değildir.
+- v0.2 wheel ağ erişimi olmadan oluşturulup ayrı bir hedef dizine kuruldu. Kaynak dizininin dışında çalıştırılan kurulu paket, aynı 14 dosyalı iOS demosunu ve dört gerçek Python testini içeren eski demoyu tamamladı.
+- Eski `demo` akışı kaynak deposunda da `ready_for_review` ve **4 gerçek Python testi: passed** üretti. Uyumluluk testi, paket sürümünün değişmesinin mevcut v0.1 araştırma kayıtlarını bozmadığını doğruladı.
+- Modül ve bütünleştirme incelemesi bağımsız bir inceleyiciyle yapıldı. Erişilebilirlik testinin giriş dosyasıyla zayıflatılması ve kesinti sonrası yalnız Git index'inde duran kullanıcı taslağının ezilmesi senaryoları önce yeniden üretildi; düzeltmelerden sonra engellendikleri doğrulandı.
+- `git diff --check` başarılı. v0.2 için GitHub Actions yeniden çalıştırılmadı; önceki iş akışı devre dışı kalır.
+
+### Yeni kabul ve kesinti kontrolleri
+
+| Durum | Doğrulanan sonuç |
+| --- | --- |
+| Olumsuz, eksik, değişmiş veya süresi dolmuş araştırma | Ürün planlama/projeye aktarma engellenir; eski rapor yetki sağlamaz. |
+| Eksik gereksinim veya test incelemesi | Ürün eleştirisi kabul edilmez; tam olumsuz eleştiri yeniden yanıt zorlamadan korunur. |
+| Bilinmeyen/eksik kural veya değişmiş `CLAUDE.md` | Sözleşme ve geliştirme kabulü engellenir. |
+| Xcode hedefi, test üyeliği, test planı veya iOS tabanı değişikliği | Yapı denetimi engeller; eski başarılı makbuz tekrar kullanılamaz. |
+| Büyük yazı testi düzeneğini normal boyuta değiştirme | Üretilen küçük uygulama giriş dosyasının koruması engeller. |
+| Yeni projeyi kurduktan sonra kayıt kesintisi | Aynı komut aynı başlangıç commit'iyle kaydı tamamlar. |
+| Yapılandırmanın ortasında veya commit'ten sonra kesinti | Aynı parametrelerle devam eder; kaynaklar ve testler korunur. |
+| Kullanıcının çalışma dosyasında veya Git index'inde ayrı değişikliği | İşlem engellenir; kullanıcı taslağı üzerine yazılmaz. |
+| Simülatör matrisi henüz seçilmemiş | Dosyalar üretilir; `configuration_required` döner ve proje kabulü verilmez. |
+
+## v0.1'de çalıştırılan ortam ve kapsam
 
 - Linux x86_64, Python 3.12.14, Git.
 - `python3 -m unittest discover -v`: **147 test, 0 başarısızlık, 0 hata**.

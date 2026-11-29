@@ -12,11 +12,13 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .app_bootstrap import check_app, configure_app, create_app, latest_research_id
 from .catalog import collect_catalog, save_dataset
 from .development import load_project, register_project
 from .io import file_digest, read_json, within, write_json
 from .pipeline import (DEFAULT_OPTIONS, owning_workflow, resume_workflow, run_build, run_research,
                        run_verification, task_summary)
+from .product import list_opportunities, run_app_plan
 from .research import build_trends, demo_dataset, validate_dataset
 from .runtime import supports_group_supervision
 from .state import Store, WorkspaceBusy
@@ -50,6 +52,8 @@ def _parser():
     command("init", "Boş yerel çalışma alanı oluştur")
     demo = command("demo", "Sentetik araştırma ve gerçek Python testleriyle çevrimdışı demo")
     demo.add_argument("--pause-after-analysis", action="store_true")
+    demo_app = command("demo-app", "Sentetik araştırmadan gerçek iOS proje dosyalarına çevrimdışı demo")
+    demo_app.add_argument("--output", type=Path, required=True, help="Henüz var olmayan uygulama dizini")
     collect = command("collect", "ABD Apple katalog verisini topla (ASO sırası değildir)")
     collect.add_argument("--term", action="append", required=True, dest="terms")
     collect.add_argument("--limit", type=int, default=20)
@@ -63,6 +67,30 @@ def _parser():
     research.add_argument("--max-batches", type=int, default=8)
     research.add_argument("--fresh", action="store_true", help="Yeni kayıtla çalış; önceki kabulü kullanma")
     runtime_options(research)
+    ideas = command("ideas", "Güncel araştırmadan projeye aktarılabilir önerileri listele")
+    ideas.add_argument("--research-run")
+    ideas.add_argument("--allow-synthetic", action="store_true")
+    plan = command("plan-app", "Seçilen öneriden ürün planı, Swift iş kodu ve kabul testleri tasarla")
+    plan.add_argument("--research-run")
+    plan.add_argument("--opportunity", required=True)
+    plan.add_argument("--name", required=True)
+    plan.add_argument("--bundle-id", required=True)
+    plan.add_argument("--minimum-ios", default="17.0")
+    plan.add_argument("--destination", action="append", default=[])
+    plan.add_argument("--engine", choices=["claude", "demo"], default="claude")
+    plan.add_argument("--allow-synthetic", action="store_true")
+    plan.add_argument("--pause-after-plan", action="store_true")
+    plan.add_argument("--fresh", action="store_true")
+    runtime_options(plan)
+    create = command("create-app", "Kabul edilen plandan Git, Xcode ve CLAUDE.md dosyalarını oluştur")
+    create.add_argument("--plan-id", required=True)
+    create.add_argument("--output", type=Path, required=True)
+    create.add_argument("--destination", action="append")
+    configure = command("configure-app", "Üretilmiş projeyi Mac'inizdeki simülatör hedefleriyle kaydet")
+    configure.add_argument("--project", type=Path, required=True)
+    configure.add_argument("--destination", action="append", required=True)
+    check = command("check-app", "Üretilmiş kuralları ve Xcode yapısını denetle; testleri çalıştırmaz")
+    check.add_argument("--project", type=Path, required=True)
     command("status", "Görevler, denemeler ve güncel kabul durumunu göster")
     resume = command("resume", "İş akışını kalıcı kontrol noktasından sürdür (varsayılan son akış)")
     resume.add_argument("--workflow-id", help="Sürdürülecek iş akışının kimliği")
@@ -172,6 +200,21 @@ def _dispatch(args, store):
             if verification["status"] == "blocked":
                 result["status"] = "blocked"
         return result
+    if args.command == "demo-app":
+        research = run_research(store, demo_dataset(), engine="demo", allow_synthetic=True)
+        opportunities = list_opportunities(store, research["workflow_id"], allow_synthetic=True)
+        if not opportunities:
+            return {"status": "blocked", "mode": "demo", "message": "Demo research has no eligible opportunity"}
+        app = {"name": "ShiftPresets", "bundle_id": "com.example.shiftpresets", "minimum_ios": "17.0",
+               "destinations": []}
+        plan = run_app_plan(store, research["workflow_id"], opportunities[0]["id"], app,
+                            engine="demo", allow_synthetic=True)
+        if plan["status"] != "planned":
+            return plan
+        result = create_app(store, plan["plan_id"], args.output)
+        return {**result, "mode": "demo", "research_workflow_id": research["workflow_id"],
+                "workflow_id": plan["workflow_id"], "report": research["report"],
+                "tasks": research["tasks"] + plan["tasks"]}
     if args.command in {"collect", "import-data"}:
         data = (collect_catalog(args.terms, limit=args.limit, allow_ai=args.allow_ai)
                 if args.command == "collect" else read_json(args.file))
@@ -183,6 +226,24 @@ def _dispatch(args, store):
         data = read_json(args.dataset) if args.dataset else _load_current(store)
         return run_research(store, data, engine=args.engine, options=_options(args),
                             allow_synthetic=args.allow_synthetic, max_batches=args.max_batches, fresh=args.fresh)
+    if args.command == "ideas":
+        research_id = args.research_run or latest_research_id(store)
+        opportunities = list_opportunities(store, research_id, allow_synthetic=args.allow_synthetic)
+        return {"status": "available", "research_workflow_id": research_id,
+                "opportunities": [{"id": item["id"], **item["opportunity"], "synthetic": item["synthetic"],
+                                   "limitations": item["limitations"]} for item in opportunities]}
+    if args.command == "plan-app":
+        app = {"name": args.name, "bundle_id": args.bundle_id, "minimum_ios": args.minimum_ios,
+               "destinations": args.destination}
+        return run_app_plan(store, args.research_run or latest_research_id(store), args.opportunity, app,
+                            engine=args.engine, options=_options(args), allow_synthetic=args.allow_synthetic,
+                            pause_after_plan=args.pause_after_plan, fresh=args.fresh)
+    if args.command == "create-app":
+        return create_app(store, args.plan_id, args.output, destinations=args.destination)
+    if args.command == "configure-app":
+        return configure_app(store, args.project, args.destination)
+    if args.command == "check-app":
+        return check_app(args.project)
     if args.command == "resume":
         return resume_workflow(store, args.workflow_id)
     if args.command == "retry":
@@ -215,7 +276,8 @@ def _emit(result, machine):
     if result.get("mode") == "demo":
         print("DEMO — sentetik pazar verisi; gerçek araştırma önerisi değildir.")
     print(f"Durum: {result.get('status', 'bilgi')}")
-    for key in ("error", "message", "note", "notice", "workspace", "dataset", "candidate", "project_id", "next"):
+    for key in ("error", "message", "note", "notice", "workspace", "dataset", "project", "candidate",
+                "research_workflow_id", "workflow_id", "plan_id", "project_id", "next"):
         if result.get(key):
             print(f"{key}: {result[key]}")
     if "report" in result:
@@ -233,6 +295,11 @@ def _emit(result, machine):
                 print(f"  {task['last_error']}")
     if "claude" in result or "series" in result or "events" in result:
         print(json.dumps(result, ensure_ascii=False, indent=2))
+    for opportunity in result.get("opportunities", []):
+        print(f"{opportunity['id']}  {opportunity['title']}")
+        print(f"  {opportunity['problem']}")
+    for issue in result.get("errors", []) + result.get("configuration_errors", []):
+        print(f"  {issue}")
 
 
 def main(argv=None):

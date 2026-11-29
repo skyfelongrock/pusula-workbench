@@ -5,6 +5,8 @@ from dataclasses import dataclass
 REQUIRED = {
     "analysis": ("OUTPUT-001", "DATA-001", "EVIDENCE-001"),
     "review": ("OUTPUT-001", "REVIEW-001"),
+    "product_plan": ("OUTPUT-001", "EVIDENCE-001", "PLAN-001"),
+    "product_review": ("OUTPUT-001", "REVIEW-001"),
     "development": ("OUTPUT-001", "SOURCE-001", "TEST-001", "POLICY-001"),
 }
 

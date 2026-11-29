@@ -1,6 +1,8 @@
 # Pusula Workbench
 
-Pusula, ABD iPhone pazarı için kaynaklı araştırma yapmanızı ve bir Git projesindeki değişiklikleri zorunlu testlerle doğrulamanızı sağlayan yerel bir terminal aracıdır. Araştırmada iddiaları kanıt kayıtlarına bağlar ve ayrı bir eleştiri adımı çalıştırır. Geliştirmede Claude aday çalışma kopyasında düzenleme yapar, Pusula testleri ayrı bir süreçte çalıştırır ve sonucu sizin incelemenize sunar.
+Pusula, ABD iPhone pazarı için kaynaklı araştırmadan yeni bir iOS projesine ve testlerle denetlenen geliştirmeye ilerleyen yerel bir terminal aracıdır. **v0.2**, seçilen araştırma önerisinden ürün planı, SwiftUI/Xcode projesi, ürüne ait XCTest dosyaları ve projeye özgü `CLAUDE.md` oluşturur. Claude Code planlama ve geliştirmeyi yapar; Pusula kayıtları, zorunlu kontrolleri ve yeniden denemeleri yönetir.
+
+Araştırma, ürün planlama ve ürün eleştirisi ayrı görevlerdir. Geliştirme sırasında Claude ayrı bir Git çalışma kopyasında düzenleme yapar. Pusula korunan talimatları ve kabul testlerini denetler, testleri ayrı süreçte çalıştırır ve sonucu incelemenize sunar. Eksik test veya değiştirilmiş kural, yalnızca modelin “bitti” demesiyle kabul edilmez.
 
 ## Beş dakikada çevrimdışı deneme
 
@@ -14,7 +16,17 @@ python3 -m pusula doctor --json
 python3 -m pusula demo --workspace .pusula-demo
 ```
 
-Önceden paylaşılan `pusula-workbench-v0.1.0.zip` dosyasıyla da başlayabilirsiniz: arşivi açıp `pusula-workbench` dizinine geçin ve yukarıdaki Python komutlarını çalıştırın.
+Yeni iOS proje akışını aynı kurulumda deneyin:
+
+```bash
+DENEME=$(mktemp -d)
+python3 -m pusula demo-app --workspace "$DENEME/durum" --output "$DENEME/ShiftPresets" --json
+python3 -m pusula check-app --workspace "$DENEME/durum" --project "$DENEME/ShiftPresets" --json
+```
+
+Bu komutlar sentetik araştırmayı ve ürün eleştirisini tamamlar; gerçek bir yerel Git deposunda `ShiftPresets.xcodeproj`, Swift kaynakları, dört ürün testi, iki yerleşim testi, `Pusula.json`, `CLAUDE.md`, `spec.json` ve `verification.json` oluşturur. Simülatör seçilmediği için sonuç **`configuration_required`**, `structure_valid: true`, **`execution_verified: false`** olur. Proje oluşturulmuştur; iOS üzerinde test edilmesi Mac ve Xcode gerektirir. [Araştırmadan uygulamaya tüm adımlar](docs/APP-WORKFLOW.md)
+
+Önceden paylaşılan v0.1 ZIP dosyası yeni komutları içermez. v0.2 için güncel depoyu kullanın; mevcut klonda `git pull --ff-only` çalıştırın.
 
 Demo uydurma uygulama yorumlarıyla bir araştırma raporu üretir. Ayrıca bir okuma hedefi uygulamasının **dört gerçek Python birim testini** ayrı bir Git çalışma kopyasında yürütür. Beklenen çıktı `ready_for_review` ve `Testler: passed — 4 çalıştırıldı`. [Arkadaş testi](docs/FRIEND-TEST.md) çıktı ve dosyaları adım adım gösterir.
 
@@ -63,7 +75,22 @@ Kendi makinenizde `cron` kullanıyorsanız örnek satırları `crontab -e` ile e
 45 8 1 * * cd /mutlak/yol/pusula-workbench && /mutlak/yol/python3 -m pusula trends --workspace .pusula-us --mode live --window 30 >> /mutlak/yol/pusula-cron.log 2>&1
 ```
 
-## Kendi projenizde doğrulama ve geliştirme
+## Yeni iOS projesi ve kurallar
+
+`ideas` uygun araştırma önerilerini listeler. `plan-app` seçilen öneriden gereksinimler, Swift iş kodu ve davranış testleri üretir; ayrı bir eleştiri bunları inceler. `create-app` ancak güncel ve desteklenen bir planı projeye aktarır. `configure-app` Mac'inizde kurulu en az iki farklı iPhone ve iki farklı iOS sürümünü kaydeder; ardından `build` geliştirme ve test döngüsünü çalıştırır. [Komutlar ve örnek çıktı](docs/APP-WORKFLOW.md)
+
+| Kontrol | Uygulanan davranış |
+| --- | --- |
+| Projeye özgü talimatlar | `CLAUDE.md`, `Pusula.json` sözleşmesinden üretilir ve işçiye her çağrıda açıkça verilir. |
+| Zorunlu kurallar | Altı sabit kontrolün eksilmesi, bilinmeyen kontrol veya talimat/şartname kayması engellenir. |
+| Kabul testleri | Her ürün gereksinimi tam XCTest kimlikleriyle eşlenir. Test kaynakları ve test planı kayıt sırasında sabitlenir. |
+| iOS ve ekran boyutları | Açıkça seçilen simülatör matrisinin her hedefinde ürün testleri ile normal/büyük yazı boyutu kontrolleri çalıştırılır. |
+| Kesintiden devam | Planlama `resume` ile; oluşturma ve yapılandırma aynı komutu tekrarlayarak devam eder. Mevcut kullanıcı değişiklikleri ezilmez. |
+| Sonuç | `check-app` yapıyı denetler. Gerçek Xcode kanıtı yalnız `verify`/`build` ile oluşur; `ready_for_review` insan incelemesi gerektirir. |
+
+Başlangıç ekranı ürünün başlığını ve amacını gösterir. Ürüne özgü ekranlar ve kalıcı depolama geliştirme aşamasında tamamlanır. Küçük uygulama giriş dosyası, büyük yazı boyutu test düzeneğini korumak için sabittir; `ContentView.swift`, `AppCore.swift` ve yeni kaynak dosyaları geliştirilebilir. Şablon bağımsız, yerel bir SwiftUI uygulamasıyla sınırlıdır. Özel yaşam döngüsü, harici paketler ve farklı Xcode yapı ayarları için şablonun denetlenen biçimde genişletilmesi gerekir.
+
+## Var olan projenizde doğrulama ve geliştirme
 
 Tüm komutları Pusula kaynak dizininden çalıştırın. Kaynak proje temiz, commit’lenmiş bir Git kökü olmalı. Şartnameyi, doğrulama JSON’unu ve Pusula çalışma alanını kaynak proje dizininin dışında tutun. Şartnameyi [örnek şartnameye](examples/demo-spec.json), doğrulama dosyasını [Python](examples/unit-policy.json) veya [Xcode](examples/ios-policy.json) örneğine göre düzenleyin. Her şartname maddesini doğrulama dosyasındaki en az bir tam test kimliğine bağlayın. Zorunlu kabul testlerini önce yazıp kaynak projeye commit’leyin.
 
@@ -85,10 +112,12 @@ Kayıt, kaynak commit’ini ve mevcut kabul dosyalarını sabitler. Yeni test do
 
 Xcode için macOS’ta `python3 -m pusula doctor --require-xcode --json` çalıştırın. Örnekteki sahte simülatör kimliklerini kendi `xcrun simctl list devices booted` veya `xcrun simctl list devices available` çıktınızdaki kimliklerle değiştirin. `protected_paths` seçilen `.xctestplan` dosyasını ve commit’lenmiş kabul testi kaynaklarını kapsamalı. Her simülatör hedefi için belirttiğiniz tam test kimlikleri doğrulanır.
 
-## v0.1 kapsamı
+## v0.2 kapsamı ve doğrulama durumu
 
 - Linux’ta çevrimdışı demo ve Python doğrulaması çalıştırıldı. macOS hedef ortamdır ve bu sürümde orada doğrulama yapılmadı. Canlı Claude, gerçek Xcode simülatör testi ve Apple ağı üzerinde çalışma ayrıca doğrulanmayı bekliyor. Windows’ta canlı Claude ve test doğrulaması desteklenmez. Bu nedenle dört birim testini içeren tam demo için Linux gibi desteklenen bir POSIX ortamı kullanın. [Doğrulama kaydı](docs/VERIFICATION.md)
 - Yerel SQLite, görev olayları, deneme günlükleri ve Markdown, JSON, statik HTML raporları bulunur. Her çalışma alanında tek denetleyici, her iş akışında aynı anda tek Claude görevi çalışır. Varsayılan Claude zaman sınırı 300 saniyedir.
-- Ücretli ASO sağlayıcılarından veri alma, otomatik tarihçe indirme, web sunucusu, otomatik merge ve App Store yayını v0.1 kapsamı dışındadır. Yetkili tarihçe için JSON içe aktarma kullanılabilir.
+- Ücretli ASO sağlayıcılarından veri alma, otomatik tarihçe indirme, web sunucusu, otomatik merge ve App Store yayını kapsam dışındadır. Yetkili tarihçe için JSON içe aktarma kullanılabilir.
 
-[Mimari](docs/ARCHITECTURE.md) · [Veri biçimi](docs/DATA-FORMAT.md) · [Kaynaklar](docs/SOURCES.md) · [MIT lisansı](LICENSE)
+Depodaki tek GitHub Actions iş akışı, v0.1 yayını için bir kez çalıştırıldı ve devre dışı bırakıldı. v0.2 yerelde doğrulanır; iş akışı yeniden açılmaz.
+
+[Uygulama akışı](docs/APP-WORKFLOW.md) · [Mimari](docs/ARCHITECTURE.md) · [Veri biçimi](docs/DATA-FORMAT.md) · [Kaynaklar](docs/SOURCES.md) · [MIT lisansı](LICENSE)
