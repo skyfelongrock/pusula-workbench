@@ -11,6 +11,18 @@ Bu kayıt modelin kendi başarı beyanından ayrı olarak yürütülen kontrolle
 - Python wheel, ağ erişimi olmadan oluşturuldu ve kaynak dizini dışında temiz bir hedef dizine kuruldu. Kurulu paketin demosu `ready_for_review` üretti ve 4 gerçek testi geçirdi.
 - `git diff --check` başarılı.
 
+## GitHub Actions — tek seferlik yayın doğrulaması
+
+30 Kasım 2026 tarihinde (Türkiye saati), yayımlanan `e521ea3154830ebde6ef5c8c6ac2f5dc9cd418e9` commit’i [tek Actions koşusunda](https://github.com/skyfelongrock/pusula-workbench/actions/runs/46318167215) doğrulandı. Koşu numarası 1, deneme sayısı 1 ve sonuç `success`.
+
+- Ubuntu 24.04 üzerinde CPython 3.12.16 kullanıldı.
+- **147 test**, 22,498 saniyede başarıyla tamamlandı.
+- Çevrimdışı demo, dört gerçek Python testi ve üç rapor biçimi doğrulandı.
+- Duraklatılan araştırma, analizi tekrarlamadan devam etti.
+- Son adım, kendi iş akışını devre dışı bıraktı ve API üzerinden `disabled_manually` durumunu doğruladı. Koşudan sonra yapılan ayrı bir API okuması da aynı durumu gösterdi.
+
+Bu iş akışında PR veya zamanlama tetikleyicisi yoktur. Elle yeniden etkinleştirilmedikçe çalışmaz. Depo genelindeki Actions izin ayarı ayrıdır; burada doğrulanan kapatma tek seferlik iş akışına aittir. Canlı Claude, Apple API ve Xcode bu koşuda kullanılmadı.
+
 ## Kontrol edilen hata sınıfları
 
 | Sınıf | Doğrulanan davranış |
