@@ -1,0 +1,10 @@
+{
+  "title": "Sentetik demo — okuma hedefi",
+  "goal": "Bir okurun oturumlarda okuduğu sayfaları topla ve tamamlanmamış sayfa sayısını göster.",
+  "requirements": [
+    {"id": "READ-1", "description": "Birden çok oturum toplanır.", "test_ids": ["test_reading_goal.ReadingGoalTests.test_accumulates_sessions"]},
+    {"id": "READ-2", "description": "Hedef aşılınca kalan sayfa sıfırdır.", "test_ids": ["test_reading_goal.ReadingGoalTests.test_completion_stays_at_zero"]},
+    {"id": "READ-3", "description": "Geçersiz hedef veya oturum reddedilir.", "test_ids": ["test_reading_goal.ReadingGoalTests.test_rejects_invalid_session", "test_reading_goal.ReadingGoalTests.test_requires_positive_target"]}
+  ],
+  "manual_checks": ["Okuma hedefi kurallarının ürün beklentisine uygunluğunu inceleyin."]
+}

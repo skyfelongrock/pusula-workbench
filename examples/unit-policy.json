@@ -1,0 +1,12 @@
+{
+  "kind": "unittest",
+  "start_dir": "tests",
+  "pattern": "test*.py",
+  "timeout_seconds": 60,
+  "expected_tests": [
+    "test_reading_goal.ReadingGoalTests.test_accumulates_sessions",
+    "test_reading_goal.ReadingGoalTests.test_completion_stays_at_zero",
+    "test_reading_goal.ReadingGoalTests.test_rejects_invalid_session",
+    "test_reading_goal.ReadingGoalTests.test_requires_positive_target"
+  ]
+}

@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.superpowers/
+.pusula/
+.pusula-*/
+workspaces/
+*.sqlite*
+*.xcresult/
+.env
+.env.*
+!.env.example
+.DS_Store
