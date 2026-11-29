@@ -1,0 +1,129 @@
+name: One-time validation
+run-name: One-time validation of ${{ github.sha }}
+
+# Added for the initial publication only. The last step disables this workflow.
+# Ordinary source pushes, pull requests and schedules do not trigger it.
+on:
+  push:
+    branches: [master]
+    paths: [.github/workflows/one-time-validation.yml]
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: pusula-one-time-validation
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.repository == 'skyfelongrock/pusula-workbench'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the published commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Run the complete unit and recovery test suite
+        timeout-minutes: 5
+        run: python -m unittest discover -v
+
+      - name: Check the offline demo and durable resume
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          base = Path(os.environ['RUNNER_TEMP']) / 'pusula-ci'
+
+          def run(*args):
+              result = subprocess.run(
+                  [sys.executable, '-m', 'pusula', *args, '--json'],
+                  check=True, capture_output=True, text=True, timeout=60,
+              )
+              return json.loads(result.stdout)
+
+          assert run('doctor')['demo_ready'] is True
+          demo = run('demo', '--workspace', str(base / 'demo'))
+          assert demo['status'] == 'ready_for_review', demo['status']
+          receipt = demo['verification']
+          assert receipt['status'] == 'passed', receipt['diagnostics']
+          assert receipt['tests_run'] == 4, receipt['tests_run']
+          assert not receipt['failed'] and not receipt['skipped']
+          for format_name in ('html', 'markdown', 'json'):
+              assert Path(demo['report'][format_name]).is_file(), format_name
+
+          paused = run('demo', '--workspace', str(base / 'pause'), '--pause-after-analysis')
+          assert paused['status'] == 'paused', paused['status']
+          resumed = run('resume', '--workspace', str(base / 'pause'))
+          assert resumed['status'] == 'ready_for_review', resumed['status']
+          assert resumed['workflow_id'] == paused['workflow_id']
+          analyses = [task for task in resumed['tasks'] if task['kind'] == 'analysis']
+          assert len(analyses) == 1 and analyses[0]['attempt_count'] == 1
+
+          message = 'Offline demo passed: 4 real Python tests, 3 report formats, and resume without repeating analysis.'
+          print(message)
+          with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as summary:
+              summary.write(message + '\n\nNo live Claude, Apple API or Xcode test was run.\n')
+          PY
+
+      - name: Disable this one-time workflow and verify its state
+        if: ${{ always() }}
+        timeout-minutes: 2
+        env:
+          GH_WORKFLOW_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import time
+          import urllib.error
+          import urllib.request
+
+          url = (os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
+                 + '/actions/workflows/one-time-validation.yml')
+          headers = {
+              'Accept': 'application/vnd.github+json',
+              'Authorization': 'Bearer ' + os.environ['GH_WORKFLOW_TOKEN'],
+              'X-GitHub-Api-Version': '2026-03-10',
+          }
+          try:
+              request = urllib.request.Request(url + '/disable', method='PUT', headers=headers)
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  if response.status != 204:
+                      raise SystemExit('Workflow disable did not return HTTP 204.')
+              for attempt in range(5):
+                  request = urllib.request.Request(url, headers=headers)
+                  with urllib.request.urlopen(request, timeout=10) as response:
+                      state = json.load(response)['state']
+                  if state == 'disabled_manually':
+                      break
+                  if attempt < 4:
+                      time.sleep(1)
+              else:
+                  raise SystemExit('Workflow disabled state could not be confirmed.')
+          except urllib.error.HTTPError as error:
+              raise SystemExit(f'Workflow disable/readback failed: HTTP {error.code}.') from None
+          except urllib.error.URLError:
+              raise SystemExit('Workflow disable/readback failed: network error.') from None
+
+          message = 'One-time validation workflow is disabled_manually. Repository-wide Actions settings are separate.'
+          print(message)
+          with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as summary:
+              summary.write('\n' + message + '\n')
+          PY
