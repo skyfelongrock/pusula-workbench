@@ -90,4 +90,4 @@ python3 -m pusula doctor --require-xcode --json
 
 Claude veya Xcode kurulu değilse ilgili komut çıkış kodu `2` döndürür. `required_flags_missing` Claude sürümünde aranan eksik seçenekleri gösterir. `doctor` model isteği veya simülatör testi başlatmadan çalışır. Canlı akışı özellikle denemek istiyorsan [README’deki komutları](../README.md#gerçek-pazar-araştırması) kullan. Katalog verisini Claude’a aktarmayı seçtiğinde `--allow-ai` ekle ve `.pusula-us` çalışma alanını kullan.
 
-Bir adım aksarsa Pusula sürümünü, `doctor --json` çıktısını ve varsa başarısız görev veya test kimliklerini paylaş. Kimlik bilgilerini, anahtarları, belirteçleri ve ham günlükleri paylaşma.
+Bir adım aksarsa `python3 -m pusula diagnose --workspace .pusula-us` çalıştır. Kendi denemende kullandığın çalışma alanını ver. Görev kimliğini biliyorsan `--task` ile tek görevi açabilirsin. Görev oluşmadan duran araştırmalar için komutu `--preflight` ile yeniden çalıştır. [Hata giderme adımları](RESEARCH-RECOVERY.md)

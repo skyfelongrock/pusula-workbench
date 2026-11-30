@@ -135,6 +135,9 @@ def _process_diagnostic(status, message: str) -> _Failure | None:
         "hit your limit", "usage quota", "quota exceeded",
     )):
         return _Failure("quota", "Claude reported a usage, rate, or billing limit. See the attempt logs.")
+    if any(marker in label for marker in ("prompt is too long", "prompt too long", "context length exceeded",
+                                          "context_length_exceeded", "context window exceeded", "input is too long")):
+        return _Failure("context_limit", "Claude reported that the context is too large. Reduce the input before rerunning.")
     if any(marker in label for marker in ("unknown option", "unknown flag", "cannot be used with", "nested session")):
         return _Failure("configuration", "Claude rejected the runtime configuration. See the attempt logs.")
     return None
@@ -142,24 +145,28 @@ def _process_diagnostic(status, message: str) -> _Failure | None:
 
 def _result_failure(event: dict) -> _Failure | None:
     subtype = event["subtype"]
-    status = event.get("api_error_status")
-    if status is not None:
-        if type(status) is not int or not 400 <= status < 600:
-            return _Failure("protocol", "Claude returned an invalid API error status.", retryable=True)
-        return _process_diagnostic(status, "") or _Failure(
-            "claude_error", f"Claude reported API error {status}. See the attempt logs.", retryable=status >= 500,
-        )
-    if event.get("stop_reason") == "refusal":
-        return _Failure("refusal", "Claude reported a model refusal. See the attempt logs.")
-    if not event["is_error"] and subtype == "success":
-        return None
-    if subtype == "error_max_budget_usd":
-        return _Failure("quota", "Claude stopped at its estimated API budget.")
     errors = event.get("errors")
     diagnostic = " ".join(text[:4096] for text in errors[:5] if isinstance(text, str)) if isinstance(errors, list) else ""
     message = event.get("result")
     if isinstance(message, str):
         diagnostic = f"{message[:4096]} {diagnostic}"
+    status = event.get("api_error_status")
+    if status is not None:
+        if type(status) is not int or not 400 <= status < 600:
+            return _Failure("protocol", "Claude returned an invalid API error status.", retryable=True)
+        return _process_diagnostic(status, diagnostic) or _Failure(
+            "claude_error", f"Claude reported API error {status}. See the attempt logs.", retryable=status >= 500,
+        )
+    if event.get("stop_reason") == "refusal":
+        return _Failure("refusal", "Claude reported a model refusal. See the attempt logs.")
+    if event.get("stop_reason") == "model_context_window_exceeded":
+        return _Failure("context_limit", "Claude reached the model context window. Reduce the input before rerunning.")
+    if event.get("stop_reason") == "max_tokens":
+        return _Failure("output_limit", "Claude reached the output token limit. See the attempt logs.", retryable=True)
+    if not event["is_error"] and subtype == "success":
+        return None
+    if subtype == "error_max_budget_usd":
+        return _Failure("quota", "Claude stopped at its estimated API budget.")
     failure = _process_diagnostic(None, diagnostic)
     if failure:
         return failure
@@ -259,6 +266,8 @@ class _ResultStream:
             failure = _Failure("permission_denied", "Claude reported a denied tool call. See the attempt logs.")
         if failure is None and self.result_failure and not self.result_failure.retryable:
             failure = self.result_failure
+        if failure is None and exit_code != 0:
+            failure = _process_diagnostic(None, stderr)
         if failure is None and (self.protocol_error or self.pending.strip()):
             failure = _Failure("protocol", self.protocol_error or "Claude emitted an incomplete NDJSON line.",
                                retryable=True)

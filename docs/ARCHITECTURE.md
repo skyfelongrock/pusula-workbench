@@ -22,6 +22,10 @@ POSIX süreç grubu, PID kaydı ve zaman sınırı aynı denemenin yaşam döng�
 
 `catalog.py` Apple’ın katalog meta verisini toplar veya yerel veri kümesini kaydeder. `research.py` kaynak, kapsam, veri türü, tarihler ve yapay zekâ kullanım iznini kontrol eder. Her parti için bir analiz görevi ve ayrı bir eleştiri görevi çalışır. Eleştiri, analizdeki iddiaları özgün gözlemlerle karşılaştırır ve kontrol ettiği iddia dizinlerini döndürür. `reports.py` bu görevleri ve kanıt bağlantılarını statik HTML, Markdown ve JSON’a yazar.
 
+Yeni araştırmalar `batch_bytes` değerini iş akışı ve görev girdisine sabitler. `resume`, `retry` ve `ideas` aynı değeri kullanarak orijinal partileri yeniden kurar. Bu alanı taşımayan eski araştırmalar karakter tabanlı bölmeyle devam eder. Yeni akışlarda denetleyici analizin eleştiriye sığmasını kabul sırasında denetler. İşçiye giden istemin bayt sayısı, aşaması ve parti numarası `context.json` dosyasına yazılır. Ön kontrol ile rapor aynı kaynak kapsamı hesaplamasını kullanır. [Araştırma ve hata giderme](RESEARCH-RECOVERY.md)
+
+`diagnose --share`, SQLite aşama olaylarını ve denemelerini araştırma kimliğine göre okur. Kabul edilmiş analiz ve eleştirilerin sayısal özetlerini, yerel bağlam boyutlarını ve kural kodlarını aynı JSON’a yazar. Metin notları açıkça istendiğinde eklenir. Eski koşularda kaydedilmemiş ön kontrol ve rapor olayları için çıktı mevcut görev geçmişini kullanır.
+
 `ready_for_review` raporun insan incelemesine hazır olduğunu söyler. Eksik veri veya çekinceli eleştiri `needs_more_data`, eksik görev, geçersiz kanıt ya da engelleyici eleştiri `blocked` üretebilir. Veri biçimi ve iddia referanslarını otomatik denetleriz. Kaynağın iddiayı gerçekten destekleyip desteklemediğini ve bulgunun hedef pazarı temsil edip etmediğini insan inceler. [Veri biçimi](DATA-FORMAT.md)
 
 ## Ürün planı ve yeni proje

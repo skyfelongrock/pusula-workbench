@@ -183,6 +183,16 @@ def _render_text(payload, rows):
         f'<p>Execution · {execution}</p><p>{scope} · {date}</p></header>',
         f'<section><p class="status {status}">Status · {status}</p><p>{_HUMAN_REVIEW}</p><p>{_METRIC_NOTE}</p></section>',
     ]
+    if (plan := payload.get("research_plan")) is not None:
+        coverage = plan["coverage"]
+        lines = [f"Batches reviewed: {plan['reviewed_batches']} of {len(plan['batches'])}.",
+                 f"Observations: {coverage['observations']}. App IDs: {coverage['distinct_app_ids']}. "
+                 f"Source names: {coverage['distinct_source_names']}.",
+                 f"Effective dates: {coverage['earliest_effective_date']} to {coverage['latest_effective_date']}.",
+                 "Present metrics: " + ", ".join(f"{metric} ({count})" for metric, count in coverage["metrics"].items()),
+                 "Missing metrics: " + (", ".join(coverage["missing_metrics"]) or "none")]
+        markdown.extend(("## Evidence coverage", "", *(f"- {line}" for line in lines), ""))
+        html.extend(("<section><h2>Evidence coverage</h2>", *(f"<p>{escape(line)}</p>" for line in lines), "</section>"))
     anchors = {row["id"]: f"evidence-{index}" for index, row in enumerate(rows, 1)}
     for title, lines in _fragments(
         payload["analyses"], payload["reviews"], payload["tasks"], payload["validation_errors"]
@@ -237,7 +247,7 @@ def _render_text(payload, rows):
     return "\n".join(markdown), "\n".join(html) + "\n"
 
 
-def render_report(workspace, dataset, analyses, reviews, task_summaries):
+def render_report(workspace, dataset, analyses, reviews, task_summaries, *, research_plan=None):
     """Write a report for ordered analysis/critique pairs and their current task summaries."""
     analysis_results = _objects(analyses)
     review_results = _objects(reviews)
@@ -270,6 +280,8 @@ def render_report(workspace, dataset, analyses, reviews, task_summaries):
         "tasks": summaries,
         "validation_errors": errors,
     }
+    if research_plan is not None:
+        payload["research_plan"] = research_plan
     rows = {
         row["id"]: row for row in observations if isinstance(row.get("id"), str)
     }

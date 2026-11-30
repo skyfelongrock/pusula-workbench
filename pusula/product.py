@@ -40,18 +40,17 @@ def _pinned_task(store, workflow, kind, inputs, task_id=None):
 
 def list_opportunities(store, research_workflow_id, *, allow_synthetic=False):
     """Return eligible selections only after verifying every batch and its critique."""
-    from .pipeline import _workflow_dataset, load_workflow
+    from .pipeline import _workflow_dataset, load_workflow, research_task_inputs
     workflow = load_workflow(store, research_workflow_id)
     if workflow["kind"] != "research":
         raise ValueError("Select a research workflow")
     dataset = _workflow_dataset(store, workflow)
     # Eligibility always includes current AI consent/retention, even on a read-only export.
     _require(validate_dataset(dataset, allow_synthetic=allow_synthetic is True, for_ai=True))
-    batches = split_dataset(dataset)
+    batches = split_dataset(dataset, max_bytes=workflow.get("batch_bytes"))
     coverage, opportunities = [], []
     for index, batch in enumerate(batches):
-        inputs = {"workflow_id": workflow["id"], "batch_index": index, "dataset": batch,
-                  "options": workflow["options"], "engine_version": workflow["engine_version"]}
+        inputs = research_task_inputs(workflow, index, batch)
         analysis_task = _pinned_task(store, workflow, "analysis", inputs,
                                      workflow.get("task_id") if index == 0 else None)
         analysis = store.output(analysis_task["id"])

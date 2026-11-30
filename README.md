@@ -47,11 +47,14 @@ Canlı model kullanımı için resmi Claude Code CLI’ı kurup normal oturum a�
 ```bash
 python3 -m pusula doctor --require-claude --json
 python3 -m pusula collect --workspace .pusula-us --term 'shift timer' --term 'interval timer' --limit 20 --allow-ai
+python3 -m pusula research --workspace .pusula-us --preflight
 python3 -m pusula research --workspace .pusula-us
 python3 -m pusula report --workspace .pusula-us --open
 ```
 
 `collect` Apple iTunes Search API’dan ABD katalog meta verisini getirir. Apple’ın katalog sonuç sırasından organik App Store arama sırası çıkarılamaz. `--allow-ai` bu veri kümesinin Claude’a aktarılmasına izin verir. Yalnızca yerel kayıt almak için bayrağı çıkarın. `research`, izinli veriyi parçalara ayırır ve her parça için analiz ile ayrı bir eleştiri çalıştırır. `ready_for_review` çıktısı, raporu kanıt bağlantılarıyla birlikte insan incelemesine sunar.
+
+`--preflight` yerel olarak kaynak alanlarını, AI kullanım iznini ve parti sınırlarını denetler. Gözlem sayısını, veri türlerindeki boşlukları, tarih aralığını ve planlanan ilk Claude çağrılarını gösterir. Ön kontrol model çağrısı başlatmadan ve çalışma alanına yazmadan çalışır. [Araştırma adımları ve hata giderme](docs/RESEARCH-RECOVERY.md)
 
 Elinizde yetkili bir veri dışa aktarımı varsa [JSON veri biçimine](docs/DATA-FORMAT.md) göre hazırlayın. İçe aktarma, çalışma alanının araştırmada kullanacağı güncel veri kümesini seçer. İsterseniz `research --dataset /mutlak/yol/veri.json` ile dosyayı doğrudan verin.
 
@@ -111,6 +114,18 @@ python3 -m pusula build --workspace "$PUSULA_WORKSPACE" --json
 Kayıt, kaynak commit’ini ve mevcut kabul dosyalarını sabitler. Yeni test dosyaları eklenebilir. Sabitlenmiş dosyaların düzenlenmesi, silinmesi ya da değiştirilmesi doğrulamayı durdurur. Şartname ya da kabul testleri gerçekten değişecekse değişikliği kaynak projede inceleyip commit’leyin ve `project-init` ile yeni kayıt oluşturun.
 
 Xcode için macOS’ta `python3 -m pusula doctor --require-xcode --json` çalıştırın. Örnekteki sahte simülatör kimliklerini kendi `xcrun simctl list devices booted` veya `xcrun simctl list devices available` çıktınızdaki kimliklerle değiştirin. `protected_paths` seçilen `.xctestplan` dosyasını ve commit’lenmiş kabul testi kaynaklarını kapsamalı. Her simülatör hedefi için belirttiğiniz tam test kimlikleri doğrulanır.
+
+## Hata aldığınızda günlüğü paylaşın
+
+Araştırma bir hatayla durduysa veya rapor eksik kanıt gösteriyorsa depo kökünden şu komutu çalıştırın. `.pusula-us` yerine hata aldığınız komutta kullandığınız `--workspace` yolunu yazın. Çevrimdışı demo için bu yol `.pusula-demo` olabilir.
+
+```bash
+python3 -m pusula diagnose --workspace .pusula-us --share > pusula-destek.json
+```
+
+Oluşan `pusula-destek.json` dosyasını size depoyu paylaşan kişiye gönderin. Günlük, araştırmanın durduğu aşamayı, eksik kanıt türlerini ve başarısız denemeleri gösterir. Modelin açıklamaları gerekirse `--share` sonrasına `--include-notes` ekleyin ve göndermeden önce dosyadaki özel bilgileri çıkarın.
+
+Kurulum, proje üretimi ya da test çalıştırma hatası için `python3 -m pusula doctor --json` ve hata aldığınız çalışma alanında `python3 -m pusula diagnose --workspace .pusula-us` çıktılarını inceleyin. Destek isterken başarısız komutu ve ilgili hata satırını paylaşın. [Hata giderme kılavuzu](docs/RESEARCH-RECOVERY.md)
 
 ## v0.2 kapsamı ve doğrulama durumu
 

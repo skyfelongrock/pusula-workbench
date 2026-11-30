@@ -28,6 +28,9 @@ _TIMESTAMP = re.compile(
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.IGNORECASE | re.ASCII)
 MAX_BATCH_OBSERVATIONS = 60
 MAX_BATCH_CHARS = 60_000
+DEFAULT_BATCH_BYTES = 60_000
+MAX_RESEARCH_PROMPT_BYTES = 128_000
+MAX_REVIEW_ANALYSIS_BYTES = 40_000
 _MAX_RESULT_CHARS = 60_000
 _MAX_CLAIMS = 24
 
@@ -212,23 +215,33 @@ def _require_dataset(data, *, for_ai=False):
         raise ValueError("; ".join(errors[:8]))
 
 
-def split_dataset(data, max_observations=MAX_BATCH_OBSERVATIONS, max_chars=MAX_BATCH_CHARS):
+def split_dataset(data, max_observations=MAX_BATCH_OBSERVATIONS, max_chars=MAX_BATCH_CHARS, *, max_bytes=None):
     """Pack complete observations in source order, with limits applied to canonical JSON."""
     if type(max_observations) is not int or max_observations < 1:
         raise ValueError("max_observations must be a positive integer")
     if type(max_chars) is not int or max_chars < 1:
         raise ValueError("max_chars must be a positive integer")
+    if max_bytes is not None and (type(max_bytes) is not int or not 4_096 <= max_bytes <= DEFAULT_BATCH_BYTES):
+        raise ValueError(f"--batch-bytes must be between 4096 and {DEFAULT_BATCH_BYTES}")
     _require_dataset(data)
     batch_header = {**data, "observations": []}
-    overhead = len(canonical_json(batch_header))
+    def serialized_size(item):
+        text = canonical_json(item)
+        return len(text) if max_bytes is None else len(text.encode("utf-8"))
+
+    limit = max_chars if max_bytes is None else max_bytes
+    overhead = serialized_size(batch_header)
     batches = []
     rows = []
     size = overhead
-    for row in data["observations"]:
-        row_size = len(canonical_json(row))
-        if overhead + row_size > max_chars:
-            raise ValueError("An observation and its dataset headers exceed the batch character limit")
-        if rows and (len(rows) >= max_observations or size + row_size + 1 > max_chars):
+    for index, row in enumerate(data["observations"]):
+        row_size = serialized_size(row)
+        if overhead + row_size > limit:
+            unit = "characters" if max_bytes is None else "UTF-8 bytes"
+            raise ValueError(f"observations[{index}] ({row['id']!r}) with its dataset header needs "
+                             f"{overhead + row_size} {unit}; batch limit is {limit}. "
+                             "Increase the batch budget or re-export a smaller permitted source record.")
+        if rows and (len(rows) >= max_observations or size + row_size + 1 > limit):
             batches.append({**batch_header, "observations": rows})
             rows = []
             size = overhead
@@ -236,6 +249,21 @@ def split_dataset(data, max_observations=MAX_BATCH_OBSERVATIONS, max_chars=MAX_B
         rows.append(row)
     batches.append({**batch_header, "observations": rows})
     return batches
+
+
+def evidence_coverage(dataset):
+    """Count supplied evidence without inferring demand or source independence."""
+    rows = dataset["observations"]
+    metrics = {}
+    for row in rows:
+        metric = row["metric"]
+        metrics[metric] = metrics.get(metric, 0) + 1
+    dates = [row["effective_date"] for row in rows]
+    return {"observations": len(rows), "metrics": metrics,
+            "missing_metrics": sorted(_EVIDENCE_TYPES.keys() - metrics.keys()),
+            "distinct_app_ids": len({row["app_id"] for row in rows}),
+            "distinct_source_names": len({row["source_name"] for row in rows}),
+            "earliest_effective_date": min(dates), "latest_effective_date": max(dates)}
 
 
 def _object(**properties):

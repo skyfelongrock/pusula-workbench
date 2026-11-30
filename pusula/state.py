@@ -185,8 +185,14 @@ class Store:
                               (kind, mode, digest(inputs), digest(policy))).fetchone()
         return self._task_dict(row)
 
-    def tasks(self):
-        return [self._task_dict(r) for r in self.db.execute("SELECT * FROM tasks ORDER BY created_at,id")]
+    def tasks(self, workflow_id=None):
+        statement = "SELECT * FROM tasks"
+        params = ()
+        if workflow_id is not None:
+            statement += " WHERE json_extract(input_json, '$.workflow_id')=?"
+            params = (workflow_id,)
+        order = "rowid" if workflow_id is not None else "created_at,id"
+        return [self._task_dict(row) for row in self.db.execute(statement + f" ORDER BY {order}", params)]
 
     def attempts(self, task_id):
         return [dict(r) for r in self.db.execute("SELECT * FROM attempts WHERE task_id=? ORDER BY number", (task_id,))]
@@ -195,6 +201,11 @@ class Store:
         sql = "SELECT * FROM events" + (" WHERE task_id=?" if task_id else "") + " ORDER BY seq"
         rows = self.db.execute(sql, (task_id,) if task_id else ())
         return [{**dict(r), "data": json.loads(r["data_json"])} for r in rows]
+
+    def latest_research_preflight(self):
+        row = self.db.execute("SELECT * FROM events WHERE event IN (?,?) ORDER BY seq DESC LIMIT 1",
+                              ("research_preflight_checked", "research_preflight_failed")).fetchone()
+        return {**dict(row), "data": json.loads(row["data_json"])} if row else None
 
     def ensure_task(self, kind, inputs, policy, mode):
         self._require_lock()

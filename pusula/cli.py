@@ -15,11 +15,13 @@ from . import __version__
 from .app_bootstrap import check_app, configure_app, create_app, latest_research_id
 from .catalog import collect_catalog, save_dataset
 from .development import load_project, register_project
+from .diagnostics import diagnose
 from .io import file_digest, read_json, within, write_json
-from .pipeline import (DEFAULT_OPTIONS, owning_workflow, resume_workflow, run_build, run_research,
-                       run_verification, task_summary)
+from .pipeline import (DEFAULT_OPTIONS, ResearchPreflightError, owning_workflow, prepare_research,
+                       resume_workflow, run_build, run_research, run_verification, task_summary)
 from .product import list_opportunities, run_app_plan
-from .research import build_trends, demo_dataset, validate_dataset
+from .research import DEFAULT_BATCH_BYTES, build_trends, demo_dataset, validate_dataset
+from .research_log import research_log
 from .runtime import supports_group_supervision
 from .state import Store, WorkspaceBusy
 
@@ -65,6 +67,9 @@ def _parser():
     research.add_argument("--engine", choices=["claude", "demo"], default="claude")
     research.add_argument("--allow-synthetic", action="store_true")
     research.add_argument("--max-batches", type=int, default=8)
+    research.add_argument("--batch-bytes", type=int, default=DEFAULT_BATCH_BYTES,
+                          help="Bir partideki kanıt JSON’u için UTF-8 bayt sınırı (4096–60000)")
+    research.add_argument("--preflight", action="store_true", help="Model çağrısı yapmadan veri ve parti planını denetle")
     research.add_argument("--fresh", action="store_true", help="Yeni kayıtla çalış; önceki kabulü kullanma")
     runtime_options(research)
     ideas = command("ideas", "Güncel araştırmadan projeye aktarılabilir önerileri listele")
@@ -92,6 +97,11 @@ def _parser():
     check = command("check-app", "Üretilmiş kuralları ve Xcode yapısını denetle; testleri çalıştırmaz")
     check.add_argument("--project", type=Path, required=True)
     command("status", "Görevler, denemeler ve güncel kabul durumunu göster")
+    diagnostics = command("diagnose", "Hata aşamasını, deneme dosyalarını ve toparlanma komutlarını göster")
+    diagnostics.add_argument("--task", help="Belirli bir görev kimliğini incele")
+    diagnostics.add_argument("--share", action="store_true", help="Paylaşılabilir araştırma günlüğünü JSON olarak yaz")
+    diagnostics.add_argument("--workflow-id", help="Paylaşım günlüğü için bir araştırma akışı seç")
+    diagnostics.add_argument("--include-notes", action="store_true", help="Paylaşım günlüğüne yerel hata ve model notlarını da ekle")
     resume = command("resume", "İş akışını kalıcı kontrol noktasından sürdür (varsayılan son akış)")
     resume.add_argument("--workflow-id", help="Sürdürülecek iş akışının kimliği")
     retry = command("retry", "Engelli görevi kalan deneme bütçesiyle yeniden kuyruğa al")
@@ -158,12 +168,22 @@ def _save_current(store, data):
     return path
 
 
-def _load_current(store):
-    pointer = read_json(store.workspace / "current-dataset.json")
-    path = within(store.workspace, store.workspace / pointer["path"])
+def _load_current(workspace):
+    pointer = read_json(workspace / "current-dataset.json")
+    path = within(workspace, workspace / pointer["path"])
     if file_digest(path) != pointer["sha256"]:
         raise ValueError("Current dataset changed; import it explicitly again")
     return read_json(path)
+
+
+def _research_data(args, workspace):
+    try:
+        return read_json(args.dataset) if args.dataset else _load_current(workspace)
+    except FileNotFoundError as exc:
+        raise ResearchPreflightError("Araştırma verisi bulunamadı. --dataset ile bir dosya verin "
+                                     "veya önce collect/import-data çalıştırın.", code="dataset_missing") from exc
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ResearchPreflightError(f"Araştırma girdisi okunamadı: {exc}", code="dataset_unreadable") from exc
 
 
 def _demo_project(store):
@@ -214,7 +234,7 @@ def _dispatch(args, store):
         result = create_app(store, plan["plan_id"], args.output)
         return {**result, "mode": "demo", "research_workflow_id": research["workflow_id"],
                 "workflow_id": plan["workflow_id"], "report": research["report"],
-                "tasks": research["tasks"] + plan["tasks"]}
+                "research_plan": research["research_plan"], "tasks": research["tasks"] + plan["tasks"]}
     if args.command in {"collect", "import-data"}:
         data = (collect_catalog(args.terms, limit=args.limit, allow_ai=args.allow_ai)
                 if args.command == "collect" else read_json(args.file))
@@ -223,9 +243,10 @@ def _dispatch(args, store):
                 "synthetic": data["synthetic"], "ai_allowed": data["ai_allowed"],
                 "note": "Katalog sırası organik App Store sıralaması olarak kullanılmaz."}
     if args.command == "research":
-        data = read_json(args.dataset) if args.dataset else _load_current(store)
+        data = _research_data(args, store.workspace)
         return run_research(store, data, engine=args.engine, options=_options(args),
-                            allow_synthetic=args.allow_synthetic, max_batches=args.max_batches, fresh=args.fresh)
+                            allow_synthetic=args.allow_synthetic, max_batches=args.max_batches,
+                            batch_bytes=args.batch_bytes, fresh=args.fresh)
     if args.command == "ideas":
         research_id = args.research_run or latest_research_id(store)
         opportunities = list_opportunities(store, research_id, allow_synthetic=args.allow_synthetic)
@@ -276,8 +297,8 @@ def _emit(result, machine):
     if result.get("mode") == "demo":
         print("DEMO — sentetik pazar verisi; gerçek araştırma önerisi değildir.")
     print(f"Durum: {result.get('status', 'bilgi')}")
-    for key in ("error", "message", "note", "notice", "workspace", "dataset", "project", "candidate",
-                "research_workflow_id", "workflow_id", "plan_id", "project_id", "next"):
+    for key in ("stage", "error", "message", "note", "notice", "workspace", "dataset", "project", "candidate",
+                "research_workflow_id", "workflow_id", "plan_id", "project_id", "next", "diagnose", "share_log"):
         if result.get(key):
             print(f"{key}: {result[key]}")
     if "report" in result:
@@ -288,11 +309,32 @@ def _emit(result, machine):
         print(f"Testler: {verification['status']} — {verification.get('tests_run', 0)} çalıştırıldı")
         for diagnostic in verification.get("diagnostics", []):
             print(f"  {diagnostic}")
-    if "tasks" in result:
-        for task in result["tasks"]:
-            print(f"{task['task_id']}  {task['kind']}  {task['status']}  deneme={task['attempt_count']}")
-            if task.get("last_error"):
-                print(f"  {task['last_error']}")
+    if plan := result.get("research_plan"):
+        print(f"Araştırma planı: {len(plan['batches'])} parti, {plan['coverage']['observations']} gözlem")
+        if "reviewed_batches" in plan:
+            print(f"  Analiz edilen: {plan['analyzed_batches']}, eleştirisi tamamlanan: {plan['reviewed_batches']}")
+        else:
+            print(f"  Planlanan ilk model çağrıları: {plan['planned_model_calls']}")
+        for batch in plan["batches"]:
+            metrics = ", ".join(f"{name} ({count})" for name, count in sorted(batch["metrics"].items()))
+            print(f"  Parti {batch['number']}: {batch['observations']} gözlem, "
+                  f"{batch['evidence_bytes']} UTF-8 bayt, {metrics}")
+        if plan["coverage"]["missing_metrics"]:
+            print("  Veri türü eksikleri: " + ", ".join(plan["coverage"]["missing_metrics"]))
+    for task in result.get("tasks", [result["task"]] if "task" in result else []):
+        print(f"{task['task_id']}  {task['kind']}  {task['status']}  deneme={task['attempt_count']}")
+        if task.get("batch_number") is not None:
+            print(f"  Parti {task['batch_number']}")
+        if task.get("last_error"):
+            print(f"  {task['last_error']}")
+        for attempt in task.get("attempts", []):
+            print(f"  Deneme {attempt['number']} ({attempt['status']}): {attempt['directory']}")
+            for name, path in attempt["files"].items():
+                print(f"    {name}: {path}")
+        for item in task.get("guidance", []):
+            print(f"  {item}")
+        for name, command in task.get("commands", {}).items():
+            print(f"  {name}: {command}")
     if "claude" in result or "series" in result or "events" in result:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     for opportunity in result.get("opportunities", []):
@@ -304,6 +346,8 @@ def _emit(result, machine):
 
 def main(argv=None):
     args = _parser().parse_args(argv)
+    if args.command == "diagnose" and args.share:
+        args.json = True
     store = None
     previous_handler = None
     try:
@@ -315,11 +359,29 @@ def main(argv=None):
             result = doctor(args.claude_bin)
             _emit(result, args.json)
             return 2 if (args.require_claude and not result["claude"]["ready"] or args.require_xcode and not result["xcode"]["available"]) else 0
+        workspace = Path(args.workspace).expanduser().resolve()
+        if args.command == "research" and args.preflight:
+            _, plan = prepare_research(_research_data(args, workspace), engine=args.engine,
+                                       allow_synthetic=args.allow_synthetic, max_batches=args.max_batches,
+                                       batch_bytes=args.batch_bytes)
+            _emit({"status": "preflight_ok", "mode": args.engine, "research_plan": plan}, args.json)
+            return 0
+        if args.command == "diagnose" and not (workspace / "state.sqlite3").is_file():
+            raise ValueError("Bu çalışma alanında bir durum veritabanı bulunamadı. --workspace yolunu denetleyin.")
         store = Store(Path(args.workspace))
         if args.command == "status":
             result = {"status": "ok", "workspace": str(store.workspace), "tasks": [task_summary(store, task) for task in store.tasks()]}
         elif args.command == "events":
             result = {"status": "ok", "events": store.events(args.task)}
+        elif args.command == "diagnose":
+            if args.share:
+                if args.task:
+                    raise ValueError("--share ile bir görev kimliği yerine --workflow-id kullanın.")
+                _emit(research_log(store, args.workflow_id, include_notes=args.include_notes), True)
+                return 0
+            if args.workflow_id or args.include_notes:
+                raise ValueError("--workflow-id ve --include-notes için --share gerekir.")
+            result = diagnose(store, args.task)
         elif args.command == "trends":
             available = [read_json(path) for path in sorted((store.workspace / "datasets").glob("*.json"))]
             if any(not isinstance(data, dict) for data in available):
@@ -340,17 +402,39 @@ def main(argv=None):
         else:
             with store.lock():
                 store.recover()
-                result = _dispatch(args, store)
+                try:
+                    result = _dispatch(args, store)
+                except ResearchPreflightError as exc:
+                    store.event(None, "research_preflight_failed", {"error_code": exc.code, "detail": str(exc)})
+                    raise
+        if result.get("status") in {"blocked", "needs_more_data", "stale"} and (result.get("tasks") or result.get("task")):
+            result["diagnose"] = shlex.join([sys.executable, "-m", "pusula", "--workspace", str(store.workspace),
+                                             "diagnose"])
+        if "research_plan" in result:
+            result["share_log"] = _share_log_command(store, result["research_plan"]["workflow_id"])
         _emit(result, args.json)
         return 2 if result.get("status") in {"blocked", "failed", "stale"} else 0
     except KeyboardInterrupt:
         _emit({"status": "paused", "message": "Çalışma kesildi; kayıtlar korundu. Durumu kontrol edip resume kullanın."}, args.json)
         return 130
+    except ResearchPreflightError as exc:
+        result = {"status": "blocked", "stage": "research_preflight", "error": str(exc), "error_code": exc.code}
+        if store is not None:
+            result["share_log"] = _share_log_command(store)
+        _emit(result, args.json)
+        return 2
     except (ValueError, OSError, RuntimeError, KeyError) as exc:
-        _emit({"status": "blocked", "error": f"{type(exc).__name__}: {exc}"}, args.json)
+        _emit({"status": "blocked", "stage": args.command, "error": f"{type(exc).__name__}: {exc}"}, args.json)
         return 2
     finally:
         if store is not None:
             store.close()
         if previous_handler is not None:
             signal.signal(signal.SIGTERM, previous_handler)
+
+
+def _share_log_command(store, workflow_id=None):
+    command = [sys.executable, "-m", "pusula", "--workspace", str(store.workspace), "diagnose", "--share"]
+    if workflow_id:
+        command.extend(("--workflow-id", workflow_id))
+    return shlex.join(command)

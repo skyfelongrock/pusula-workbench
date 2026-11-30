@@ -3,17 +3,19 @@
 import re
 import time
 import uuid
+from collections import Counter
 from pathlib import Path
 
 from . import CHECKPOINT_VERSION
 from .catalog import save_dataset
 from .development import (DEVELOPMENT_SCHEMA, development_prompt, load_project,
                           prepare_candidate, protected_baseline_errors, validate_development_output)
-from .io import digest, file_digest, read_json, within, write_json
+from .io import canonical_json, digest, file_digest, read_json, within, write_json
 from .policy import GateResult, make_policy
 from .reports import render_report
-from .research import (ANALYSIS_SCHEMA, REVIEW_SCHEMA, analysis_prompt, demo_analysis,
-                       demo_review, review_prompt, split_dataset, validate_analysis,
+from .research import (ANALYSIS_SCHEMA, DEFAULT_BATCH_BYTES, MAX_RESEARCH_PROMPT_BYTES,
+                       MAX_REVIEW_ANALYSIS_BYTES, REVIEW_SCHEMA, analysis_prompt, demo_analysis,
+                       demo_review, evidence_coverage, review_prompt, split_dataset, validate_analysis,
                        validate_dataset, validate_review)
 from .runtime import ClaudeRuntime
 from .verify import candidate_fingerprint, receipt_is_current, verify_candidate
@@ -115,16 +117,26 @@ def _run_task(store, kind, inputs, engine, options, schema, prompt_fn, demo_fn, 
     while task["status"] == "queued":
         attempt = store.claim(task["id"])
         log_dir = store.workspace / attempt["log_dir"]
-        write_json(log_dir / "task.json", {"id": task["id"], "input": inputs,
-                                          "policy": task["policy"], "attempt": attempt["number"]})
-        feedback = task.get("last_error") or ""
+        feedback = (task.get("last_error") or "")[:4000]
         callbacks = _process_callbacks(store, task["id"], attempt["id"])
         try:
+            write_json(log_dir / "task.json", {"id": task["id"], "input": inputs,
+                                              "policy": task["policy"], "attempt": attempt["number"]})
             if engine == "demo":
                 output = demo_fn(task["id"])
                 write_json(log_dir / "demo-output.json", output)
             else:
-                response = worker.run(prompt_fn(task["id"], feedback), cwd=Path(cwd or log_dir),
+                prompt = prompt_fn(task["id"], feedback)
+                if kind in {"analysis", "review"}:
+                    prompt_bytes = len(prompt.encode("utf-8"))
+                    limit = MAX_RESEARCH_PROMPT_BYTES if "batch_bytes" in inputs else None
+                    write_json(log_dir / "context.json", {"prompt_bytes": prompt_bytes, "prompt_limit_bytes": limit,
+                               "batch_number": inputs["batch_index"] + 1, "stage": kind})
+                    if limit is not None and prompt_bytes > limit:
+                        task = store.fail(task["id"], attempt["id"],
+                                          f"context_limit: research prompt needs {prompt_bytes} bytes; limit is {limit}")
+                        continue
+                response = worker.run(prompt, cwd=Path(cwd or log_dir),
                                       schema=schema, log_dir=log_dir,
                                       **callbacks)
                 store.record_runtime(task["id"], attempt["id"], response.session_id, response.cost_usd)
@@ -146,33 +158,70 @@ def _run_task(store, kind, inputs, engine, options, schema, prompt_fn, demo_fn, 
     return task, store.output(task["id"]) if task["status"] == "accepted" else None
 
 
-def run_research(store, dataset, *, engine="claude", options=None, allow_synthetic=False,
-                 max_batches=8, pause_after_analysis=False, fresh=False, runtime=None,
-                 existing_workflow=None):
-    options = {**DEFAULT_OPTIONS, **(options or {})}
+class ResearchPreflightError(ValueError):
+    def __init__(self, message, *, code="dataset_validation"):
+        super().__init__(message)
+        self.code = code
+
+
+def prepare_research(dataset, *, engine, allow_synthetic, max_batches, batch_bytes):
     errors = validate_dataset(dataset, allow_synthetic=allow_synthetic, for_ai=True)
     if errors:
-        raise ValueError("; ".join(errors))
+        remainder = f"; {len(errors) - 8} more errors" if len(errors) > 8 else ""
+        raise ResearchPreflightError("; ".join(errors[:8]) + remainder)
     if engine not in {"demo", "claude"} or engine == "demo" and not dataset["synthetic"]:
-        raise ValueError("Demo engine only accepts explicitly synthetic data")
-    batches = split_dataset(dataset)
+        raise ResearchPreflightError("Demo engine only accepts explicitly synthetic data", code="engine_policy")
+    try:
+        batches = split_dataset(dataset, max_bytes=batch_bytes)
+    except ValueError as exc:
+        raise ResearchPreflightError(str(exc), code="batch_size") from exc
     if type(max_batches) is not int or not 1 <= max_batches <= 100 or len(batches) > max_batches:
-        raise ValueError(f"Dataset requires {len(batches)} batches; max_batches={max_batches}. Reduce input or explicitly raise the limit.")
+        raise ResearchPreflightError(f"Dataset requires {len(batches)} batches; --max-batches={max_batches}. "
+                                     "Reduce input or explicitly raise the limit (1–100).", code="batch_count")
+    plan = {"batch_bytes": batch_bytes, "coverage": evidence_coverage(dataset),
+            "batches": [{"number": index, "observations": len(batch["observations"]),
+                         "evidence_bytes": len(canonical_json(batch).encode("utf-8")),
+                         "metrics": dict(Counter(row["metric"] for row in batch["observations"]))}
+                        for index, batch in enumerate(batches, 1)],
+            "planned_model_calls": len(batches) * 2 if engine == "claude" else 0,
+            "prompt_limit_bytes": MAX_RESEARCH_PROMPT_BYTES if batch_bytes is not None else None,
+            "review_analysis_limit_bytes": MAX_REVIEW_ANALYSIS_BYTES if batch_bytes is not None else None}
+    return batches, plan
+
+
+def research_task_inputs(workflow, index, batch):
+    inputs = {"workflow_id": workflow["id"], "batch_index": index, "dataset": batch,
+              "options": workflow["options"], "engine_version": workflow["engine_version"]}
+    if "batch_bytes" in workflow:
+        inputs["batch_bytes"] = workflow["batch_bytes"]
+    return inputs
+
+
+def run_research(store, dataset, *, engine="claude", options=None, allow_synthetic=False,
+                 max_batches=8, batch_bytes=DEFAULT_BATCH_BYTES, pause_after_analysis=False,
+                 fresh=False, runtime=None, existing_workflow=None):
+    options = {**DEFAULT_OPTIONS, **(options or {})}
+    if existing_workflow is not None:
+        workflow = load_workflow(store, existing_workflow["id"])
+        batch_bytes = workflow.get("batch_bytes")
+    batches, plan = prepare_research(dataset, engine=engine, allow_synthetic=allow_synthetic,
+                                    max_batches=max_batches, batch_bytes=batch_bytes)
     data_path = save_dataset(store.workspace, dataset)
     spec = {"kind": "research", "engine_version": CHECKPOINT_VERSION, "engine": engine, "options": options,
             "dataset_path": str(data_path.relative_to(store.workspace)), "dataset_hash": file_digest(data_path),
             "allow_synthetic": allow_synthetic, "max_batches": max_batches}
+    if batch_bytes is not None:
+        spec["batch_bytes"] = batch_bytes
     if fresh:
         spec["fresh_id"] = uuid.uuid4().hex
     if existing_workflow is not None:
-        workflow = load_workflow(store, existing_workflow["id"])
         _check_spec(spec, workflow)
     else:
         workflow = {**spec, "id": digest(spec)[:24]}
+    plan["workflow_id"] = workflow["id"]
     analyses, reviews, summaries = [], [], []
     for index, batch in enumerate(batches):
-        inputs = {"workflow_id": workflow["id"], "batch_index": index, "dataset": batch,
-                  "options": options, "engine_version": CHECKPOINT_VERSION}
+        inputs = research_task_inputs(workflow, index, batch)
 
         if index == 0:
             policy = make_policy("analysis")
@@ -187,23 +236,39 @@ def run_research(store, dataset, *, engine="claude", options=None, allow_synthet
                 first = store.ensure_task("analysis", inputs, policy, engine)
                 workflow["task_id"] = first["id"]
                 _save_checkpoint(store, workflow)
+            store.event(first["id"], "research_preflight_checked", {"workflow_id": workflow["id"], "plan": plan})
 
         def analysis_gates(task_id, output, log_dir, callbacks):
             validation = validate_analysis(output, batch, task_id)
+            if not validation and batch_bytes is not None:
+                size = len(canonical_json(output).encode("utf-8"))
+                if size > MAX_REVIEW_ANALYSIS_BYTES:
+                    validation.append(f"Analysis needs {size} bytes; the critique handoff allows "
+                                      f"{MAX_REVIEW_ANALYSIS_BYTES} UTF-8 bytes. Shorten claims and descriptions "
+                                      "while retaining evidence IDs, uncertainty and counterevidence.")
             data_errors = validate_dataset(batch, allow_synthetic=allow_synthetic, for_ai=True)
             return [GateResult("OUTPUT-001", isinstance(output, dict) and output.get("status") == "reported_complete", "Structured completion status"),
                     GateResult("DATA-001", not data_errors, "; ".join(data_errors) or "US provenance and AI-use checks passed"),
                     GateResult("EVIDENCE-001", not validation, "; ".join(validation) or "Claim references and output contract checked")], output
 
+        def prompt_for_analysis(task_id, feedback):
+            prompt = analysis_prompt(task_id, batch, feedback)
+            if batch_bytes is None:
+                return prompt
+            return (f"Keep analysis JSON under {MAX_REVIEW_ANALYSIS_BYTES} UTF-8 bytes for independent review. "
+                    "Prefer concise claims and retain the evidence IDs, uncertainty and counterevidence.\n" + prompt)
+
         task, analysis = _run_task(store, "analysis", inputs, engine, options, ANALYSIS_SCHEMA,
-                                   lambda task_id, feedback: analysis_prompt(task_id, batch, feedback),
+                                   prompt_for_analysis,
                                    lambda task_id: demo_analysis(task_id, batch), analysis_gates, runtime=runtime)
         summaries.append(task_summary(store, task))
         if analysis is None:
             break
         analyses.append(analysis)
         if pause_after_analysis:
+            store.event(first["id"], "research_paused", {})
             return {"status": "paused", "mode": engine, "workflow_id": workflow["id"], "tasks": summaries,
+                    "research_plan": {**plan, "analyzed_batches": len(analyses), "reviewed_batches": len(reviews)},
                     "message": "Analysis is checkpointed. Run resume to continue without repeating it."}
         review_inputs = {**inputs, "analysis": analysis, "analysis_output_hash": task["output_hash"]}
 
@@ -219,9 +284,15 @@ def run_research(store, dataset, *, engine="claude", options=None, allow_synthet
         if review is None:
             break
         reviews.append(review)
-    report = render_report(store.workspace, dataset, analyses, reviews, summaries)
+    plan.update(analyzed_batches=len(analyses), reviewed_batches=len(reviews))
+    try:
+        report = render_report(store.workspace, dataset, analyses, reviews, summaries, research_plan=plan)
+    except (OSError, ValueError) as exc:
+        store.event(first["id"], "research_report_failed", {"error_code": type(exc).__name__, "detail": str(exc)})
+        raise
+    store.event(first["id"], "research_reported", {"status": report["status"]})
     return {"status": report["status"], "mode": engine, "workflow_id": workflow["id"], "report": report,
-            "batches": len(batches), "tasks": summaries,
+            "batches": len(batches), "tasks": summaries, "research_plan": plan,
             "notice": "Synthetic demonstration; no live market evidence" if dataset["synthetic"] else "Proposals require human product review"}
 
 
@@ -346,11 +417,10 @@ def owning_workflow(store, task):
                     "claude", manifest["policy"])
     elif workflow["kind"] == "research" and task["kind"] in ("analysis", "review"):
         batch_index = task["input"]["batch_index"]
-        batches = split_dataset(_workflow_dataset(store, workflow))
+        batches = split_dataset(_workflow_dataset(store, workflow), max_bytes=workflow.get("batch_bytes"))
         if type(batch_index) is not int or not 0 <= batch_index < len(batches):
             raise ValueError("Invalid research batch for retry")
-        inputs = {"workflow_id": workflow["id"], "batch_index": batch_index, "dataset": batches[batch_index],
-                  "options": workflow["options"], "engine_version": CHECKPOINT_VERSION}
+        inputs = research_task_inputs(workflow, batch_index, batches[batch_index])
         if task["kind"] == "review":
             analysis = store.find_task("analysis", inputs, make_policy("analysis"), workflow["engine"])
             inputs.update(analysis=store.output(analysis["id"]), analysis_output_hash=analysis["output_hash"])
